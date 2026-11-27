@@ -1,95 +1,87 @@
 import { useEffect, useState } from 'react'
-import { commandMission, getAlerts, getLogs, getMission, getTelemetry, listMissions } from '../../api/client'
+import { acknowledgeAlert, commandMission, errorMessage, getAlerts, getConnection, getLogs, getMission, getTelemetry, listMissions } from '../../api/client'
+import { usePolling } from '../logs/usePolling'
 import { MissionMap } from '../../components/MissionMap'
-import type { Alert, Mission, MissionLog, Telemetry } from '../../types/astra'
+import type { Mission } from '../../types/astra'
 
 export function LiveMission({ selected, onSelect }: { selected?: Mission; onSelect: (mission: Mission) => void }) {
   const [missions, setMissions] = useState<Mission[]>([])
   const [current, setCurrent] = useState<Mission | undefined>(selected)
-  const [telemetry, setTelemetry] = useState<Telemetry[]>([])
-  const [alerts, setAlerts] = useState<Alert[]>([])
-  const [logs, setLogs] = useState<MissionLog[]>([])
-  const [launching, setLaunching] = useState(false)
-  useEffect(() => { listMissions().then(setMissions) }, [])
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const listing = usePolling('missions', listMissions, 5000)
+  useEffect(() => { if (listing.data) setMissions(listing.data) }, [listing.data])
   useEffect(() => setCurrent(selected), [selected])
+  const snapshot = usePolling(current?.id, async () => {
+    const id = current!.id
+    const [mission, telemetry, alerts, logs, connection] = await Promise.all([getMission(id), getTelemetry(id), getAlerts(id), getLogs(id), getConnection(id)])
+    return { mission, telemetry, alerts, logs, connection }
+  }, 1000, !busy)
   useEffect(() => {
-    if (!current) return
-    const load = async () => {
-      setCurrent(await getMission(current.id))
-      setTelemetry(await getTelemetry(current.id))
-      setAlerts(await getAlerts(current.id))
-      setLogs(await getLogs(current.id))
-    }
-    load()
-    const id = window.setInterval(load, 1000)
-    return () => window.clearInterval(id)
-  }, [current?.id])
+    if (snapshot.data) { setCurrent(snapshot.data.mission); onSelect(snapshot.data.mission) }
+  }, [snapshot.data, onSelect])
 
   async function run(command: string) {
-    if (!current) return
+    if (!current || busy) return
+    setBusy(true); setError('')
     try {
-      if (command === 'execute') {
-        setLaunching(true)
-        await new Promise((resolve) => window.setTimeout(resolve, 1450))
-      }
       const mission = await commandMission(current.id, command)
       setCurrent(mission)
       onSelect(mission)
-    } finally {
-      setLaunching(false)
+    } catch (e) { setError(errorMessage(e)) } finally {
+      setBusy(false)
     }
   }
 
-  const latest = telemetry.at(-1)
+  const latest = snapshot.data?.telemetry.at(-1)
+  const active = current?.status === 'EXECUTING' || current?.status === 'PAUSED'
+  const external = current?.vehicleId.startsWith('ArduPilot-')
+  const disconnected = ['DEGRADED', 'LOST'].includes(snapshot.data?.connection.status ?? '')
+  async function ack(id: number) {
+    setBusy(true); setError('')
+    try { await acknowledgeAlert(id); snapshot.refresh() } catch (e) { setError(errorMessage(e)) } finally { setBusy(false) }
+  }
   return (
     <div className="grid">
       <section className="panel span-8">
         <h2>Live Mission</h2>
-        <MissionMap waypoints={current?.waypoints ?? []} telemetry={latest} />
-        {launching && (
-          <div className="launch-overlay" role="status" aria-live="polite">
-            <div className="launch-core">
-              <span>LAUNCH SEQUENCE</span>
-              <strong>{current?.name}</strong>
-              <ol>
-                <li>Adapter handshake confirmed</li>
-                <li>SITL telemetry stream armed</li>
-                <li>Mission command queued</li>
-              </ol>
-            </div>
-          </div>
-        )}
+        <MissionMap waypoints={current?.waypoints ?? []} telemetry={latest} trail={snapshot.data?.telemetry} />
       </section>
       <section className="panel span-4 stack">
-        <select value={current?.id ?? ''} onChange={(e) => {
+        {(error || snapshot.error || listing.error) && <p role="alert">{error || snapshot.error || listing.error}</p>}
+        {(snapshot.loading || listing.loading || busy) && <p role="status">{busy ? 'Sending command...' : 'Loading mission...'}</p>}
+        <select aria-label="Mission" disabled={busy} value={current?.id ?? ''} onChange={(e) => {
           const mission = missions.find((m) => m.id === Number(e.target.value))
           setCurrent(mission)
           if (mission) onSelect(mission)
         }}>
           <option value="">Select mission</option>
-          {missions.map((m) => <option key={m.id} value={m.id}>{m.name} · {m.status}</option>)}
+          {missions.map((m) => <option key={m.id} value={m.id}>{m.name} · {m.id === current?.id ? current.status : m.status}</option>)}
         </select>
-        <div className="actions">
+        <fieldset disabled={busy || snapshot.loading || Boolean(snapshot.error)} className="actions">
           <button className="primary" onClick={() => run('execute')} disabled={current?.status !== 'VALIDATED'}>Start Mission</button>
-          <button onClick={() => run('pause')}>Pause</button>
-          <button onClick={() => run('resume')}>Resume</button>
-          <button className="danger" onClick={() => run('emergency-stop')}>Emergency Stop</button>
-          <button onClick={() => run('simulate-low-battery')}>Simulate Low Battery</button>
-          <button onClick={() => run('simulate-connection-loss')}>Simulate Connection Loss</button>
-          <button onClick={() => run('reset')}>Reset Simulation</button>
-        </div>
+          <button disabled={disconnected || current?.status !== 'EXECUTING'} onClick={() => run('pause')}>Pause</button>
+          <button disabled={disconnected || current?.status !== 'PAUSED'} onClick={() => run('resume')}>Resume</button>
+          <button disabled={!active} className="danger" onClick={() => run('emergency-stop')}>{external ? 'Land and Stop' : 'Emergency Stop'}</button>
+          {!external && <button disabled={!active || disconnected} onClick={() => run('simulate-low-battery')}>Simulate Low Battery</button>}
+          {!external && <button disabled={!active || disconnected} onClick={() => run('simulate-connection-loss')}>Simulate Connection Loss</button>}
+          <button disabled={!current || current.status === 'VALIDATING' || Boolean(external && (active || snapshot.data?.connection.status === 'LANDING'))} onClick={() => run('reset')}>Reset Simulation</button>
+        </fieldset>
+        <p>Connection: {snapshot.data?.connection.status ?? 'Unknown'}</p>
+        <p>Adapter: {snapshot.data?.connection.adapter ?? '--'}</p>
         <div className="telemetry-grid">
           <div className="telemetry-cell"><span>Status</span><strong>{current?.status ?? 'No mission'}</strong></div>
-          <div className="telemetry-cell"><span>Battery</span><strong>{latest ? `${latest.battery.toFixed(1)}%` : 'No telemetry'}</strong></div>
+          <div className="telemetry-cell"><span>Battery</span><strong>{latest ? latest.battery >= 0 ? `${latest.battery.toFixed(1)}%` : 'Unavailable' : 'No telemetry'}</strong></div>
           <div className="telemetry-cell"><span>Altitude</span><strong>{latest ? `${latest.altitude.toFixed(1)}m` : 'No telemetry'}</strong></div>
           <div className="telemetry-cell"><span>Progress</span><strong>{latest ? `${latest.progress.toFixed(0)}%` : '0%'}</strong></div>
         </div>
         <div className="progress-track"><div className="progress-fill" style={{ width: `${latest?.progress ?? 0}%` }} /></div>
         <p>GPS: {latest ? `${latest.latitude.toFixed(5)}, ${latest.longitude.toFixed(5)}` : 'No telemetry'}</p>
         <p>Latest telemetry: {latest?.timestamp ?? 'none'}</p>
+        <p>Elapsed: {current?.executionStartedAt ? `${Math.max(0, Math.floor((Date.parse(current.executionCompletedAt ?? latest?.timestamp ?? current.executionStartedAt) - Date.parse(current.executionStartedAt)) / 1000))} s` : '--'} / Packets: {snapshot.data?.telemetry.length ?? 0}</p>
       </section>
-      <section className="panel span-6"><h3>Alerts</h3>{alerts.map((a) => <p key={a.id} className={`severity-${a.severity}`}>{a.severity} {a.type}: {a.message}</p>)}</section>
-      <section className="panel span-6"><h3>Mission Log</h3>{logs.map((l) => <p key={l.id}>{l.eventType}: {l.message}</p>)}</section>
+      <section className="panel span-6"><h3>Alerts</h3>{snapshot.data?.alerts.map((a) => <p key={a.id} className={`severity-${a.severity}`}>{a.severity} {a.type}: {a.message} <button disabled={busy || a.acknowledged} onClick={() => ack(a.id)}>{a.acknowledged ? 'Acknowledged' : 'Acknowledge'}</button></p>)}{snapshot.data?.alerts.length === 0 && <p>No alerts.</p>}</section>
+      <section className="panel span-6"><h3>Mission Log</h3>{snapshot.data?.logs.map((l) => <p key={l.id}>{l.eventType}: {l.message}</p>)}{snapshot.data?.logs.length === 0 && <p>No events.</p>}</section>
     </div>
   )
 }

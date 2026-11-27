@@ -3,6 +3,24 @@ export type MissionStatus = 'CREATED' | 'VALIDATING' | 'VALIDATED' | 'EXECUTING'
 export type ValidationOutcome = 'PASS' | 'WARNING' | 'REJECT'
 export type AlertSeverity = 'INFO' | 'WARNING' | 'CRITICAL'
 
+export interface SimulatedVehicle {
+  id: string
+  name: string
+  adapter: string
+  status: string
+  systemId: number
+  mode: string
+  armed: boolean
+  gpsFix: number
+  latitude: number
+  longitude: number
+  homeLatitude: number
+  homeLongitude: number
+  altitude: number
+  battery: number
+  missionId?: number
+}
+
 export interface Waypoint {
   id?: number
   sequence: number

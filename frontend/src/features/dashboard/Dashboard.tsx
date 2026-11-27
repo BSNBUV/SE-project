@@ -1,88 +1,62 @@
 import { useEffect, useState } from 'react'
-import { getDashboard } from '../../api/client'
+import { Activity, Battery, Navigation, RadioTower, Route, ArrowUpRight } from 'lucide-react'
+import { getDashboard, listMissions } from '../../api/client'
+import { MissionMap } from '../../components/MissionMap'
 import type { Alert, Mission, MissionLog, Telemetry } from '../../types/astra'
 
-export function Dashboard() {
-  const [data, setData] = useState<{ activeMission?: Mission; latestTelemetry?: Telemetry; simulatorConnection: string; recentAlerts: Alert[]; recentLogs: MissionLog[] }>()
+interface Overview {
+  activeMission?: Mission
+  latestTelemetry?: Telemetry
+  simulatorConnection: string
+  recentAlerts: Alert[]
+  recentLogs: MissionLog[]
+}
+
+export function Dashboard({ onOpen }: { onOpen: (mission: Mission) => void }) {
+  const [data, setData] = useState<Overview>()
+  const [missions, setMissions] = useState<Mission[]>([])
+  const [error, setError] = useState('')
   useEffect(() => {
-    const load = () => getDashboard().then(setData)
-    load()
+    let disposed = false
+    let loading = false
+    const load = async () => {
+      if (loading) return
+      loading = true
+      try {
+        const [overview, plans] = await Promise.all([getDashboard(), listMissions()])
+        if (!disposed) { setData(overview); setMissions(plans); setError('') }
+      } catch { if (!disposed) setError('Unable to reach mission services. Retrying...') }
+      finally { loading = false }
+    }
+    void load()
     const id = window.setInterval(load, 1500)
-    return () => window.clearInterval(id)
+    return () => { disposed = true; window.clearInterval(id) }
   }, [])
-  const m = data?.activeMission
-  const t = data?.latestTelemetry
-  return (
-    <div className="grid">
-      <section className="hero-panel span-12">
-        <div>
-          <div className="eyebrow">Universal Ground-Control · Simulation/SITL</div>
-          <h2>Astra Command</h2>
-          <p>Plan, validate, execute, monitor and replay missions through a controlled adapter architecture. No physical drone control. Every demo action flows through the backend.</p>
-        </div>
-        <div className="hero-readout">
-          <span>ACTIVE MISSION</span>
-          <strong>{m?.name ?? 'Standby'}</strong>
-          <small>{m?.vehicleId ?? 'Astra-SITL-01'} · {m?.status ?? 'No active run'}</small>
-        </div>
-      </section>
-      <Story
-        phase="PLAN"
-        title="Real route design becomes a common mission model."
-        copy="Create waypoints on the interactive map, edit altitude, save the mission and keep the frontend away from simulator internals."
-        steps={['Map click', 'Waypoint order', 'CommonMission', 'Adapter ready']}
-      />
-      <Story
-        phase="VALIDATE"
-        title="Rules scan the route before execution."
-        copy="Waypoint checks, route consistency, altitude limits and deterministic battery feasibility produce PASS, WARNING or REJECT with visible calculations."
-        steps={['Waypoint scan', 'Route check', 'Altitude safety', 'Battery reserve']}
-      />
-      <Story
-        phase="EXECUTE"
-        title="The SITL adapter turns a validated plan into telemetry."
-        copy="A simulated vehicle traverses the route, emits parsed telemetry, persists it, and drives the live dashboard instead of frontend-only animation."
-        steps={['Adapter init', 'Telemetry parser', 'PostgreSQL', 'Live map']}
-      />
-      <Story
-        phase="MONITOR"
-        title="Operators see mission health as a live control surface."
-        copy="Battery, altitude, GPS position, progress, alerts and mission logs update from backend state, so the dashboard demonstrates real control-loop observability."
-        steps={['Live polling', 'Alerts', 'Logs', 'Emergency stop']}
-      />
-      <Story
-        phase="REPLAY"
-        title="Every simulated flight becomes evidence."
-        copy="Persisted telemetry can be replayed after execution, giving the lab demo a clear audit trail and a way to compare planned route against actual movement."
-        steps={['Telemetry history', 'Playback slider', 'Reports', 'Traceability']}
-      />
-      <Metric label="System Status" value="Operational" />
-      <Metric label="Simulator" value={data?.simulatorConnection ?? 'Checking'} />
-      <Metric label="Mission State" value={m?.status ?? 'No mission'} />
-      <Metric label="Battery" value={t ? `${t.battery.toFixed(1)}%` : 'No telemetry'} />
-      <Metric label="Altitude" value={t ? `${t.altitude.toFixed(1)} m` : 'No telemetry'} />
-      <Metric label="GPS" value={t ? `${t.latitude.toFixed(5)}, ${t.longitude.toFixed(5)}` : 'No telemetry'} />
-      <Metric label="Progress" value={t ? `${t.progress.toFixed(0)}%` : '0%'} />
-      <section className="panel span-6"><h2>Recent Alerts</h2>{data?.recentAlerts?.map((a) => <p key={a.id} className={`severity-${a.severity}`}>{a.severity} {a.type}: {a.message}</p>)}</section>
-      <section className="panel span-6"><h2>Recent Mission Logs</h2>{data?.recentLogs?.map((l) => <p key={l.id}>{l.eventType}: {l.message}</p>)}</section>
+  const mission = data?.activeMission
+  const point = data?.latestTelemetry
+  return <div className="grid dashboard-grid">
+    <div className="workspace-heading span-12">
+      <div><div className="eyebrow">Operations overview</div><h2>Flight Operations</h2><p>{missions.length} missions / {missions.filter(m => m.status === 'COMPLETED').length} completed / {data?.simulatorConnection ?? 'Connecting'}</p></div>
+      <span className="badge"><Activity size={14} /> {mission?.vehicleId.startsWith('ArduPilot-') ? 'ArduPilot / MAVLink SITL' : 'Embedded simulation'}</span>
     </div>
-  )
-}
-
-function Metric({ label, value }: { label: string; value: string }) {
-  return <section className="panel metric-card span-3 metric">{label}<strong>{value}</strong></section>
-}
-
-function Story({ phase, title, copy, steps }: { phase: string; title: string; copy: string; steps: string[] }) {
-  return (
-    <section className="story-panel">
-      <div className="story-copy">
-        <div className="eyebrow">{phase}</div>
-        <h2>{title}</h2>
-        <p>{copy}</p>
-        <div className="story-steps">{steps.map((step) => <span key={step}>{step}</span>)}</div>
-      </div>
-      <div className="story-visual" aria-hidden="true" />
+    {error && <p className="error-banner span-12" role="alert">{error}</p>}
+    <Metric label="Mission State" value={mission?.status ?? 'STANDBY'} icon={Activity} />
+    <Metric label="Battery" value={point && point.battery >= 0 ? `${point.battery.toFixed(1)}%` : '--'} icon={Battery} />
+    <Metric label="Altitude" value={point ? `${point.altitude.toFixed(1)} m` : '--'} icon={Navigation} />
+    <Metric label="Route Progress" value={point ? `${point.progress.toFixed(0)}%` : '0%'} icon={Route} />
+    <section className="panel span-8 map-panel">
+      <div className="section-heading"><div><div className="eyebrow">Selected vehicle / {mission?.vehicleId ?? 'Astra-SITL-01'}</div><h3>{mission?.name ?? 'Mission airspace'}</h3></div><span className="badge"><RadioTower size={14} /> {data?.simulatorConnection ?? 'Connecting'}</span></div>
+      <MissionMap waypoints={mission?.waypoints ?? []} telemetry={point} small />
+      <div className="map-caption"><span>GPS {point ? `${point.latitude.toFixed(5)}, ${point.longitude.toFixed(5)}` : '--'}</span><span>Route {mission?.estimatedDistance.toFixed(2) ?? '0.00'} km</span><span>{point ? new Date(point.timestamp).toLocaleTimeString() : 'Awaiting telemetry'}</span></div>
     </section>
-  )
+    <section className="panel span-4"><div className="section-heading"><h3>Event Feed</h3><span className="badge">Live</span></div>
+      <div className="event-list">{data?.recentAlerts.length ? data.recentAlerts.slice(0, 6).map(a => <div key={a.id} className={`event-item severity-${a.severity}`}><small>{new Date(a.timestamp).toLocaleTimeString()} / {a.severity}</small><strong>{a.type.replaceAll('_', ' ')}</strong><p>{a.message}</p></div>) : <div className="empty-state"><RadioTower size={28} /><h3>All clear</h3><p>No operational alerts.</p></div>}</div>
+    </section>
+    <section className="panel span-8"><div className="section-heading"><h3>Mission Registry</h3><span>{missions.length} plans</span></div><div className="table-scroll"><table className="table"><thead><tr><th>Mission</th><th>Vehicle</th><th>Status</th><th>Validation</th><th /></tr></thead><tbody>{missions.slice(0, 10).map(m => <tr key={m.id}><td><strong>{m.name}</strong><small className="subtext">{m.waypoints.length} waypoints</small></td><td>{m.vehicleId}</td><td><span className={`state state-${m.status}`}>{m.status}</span></td><td className={`status-${m.validationResult}`}>{m.validationResult ?? 'Pending'}</td><td><button className="icon-button" title={`Open ${m.name}`} aria-label={`Open ${m.name}`} onClick={() => onOpen(m)}><ArrowUpRight size={18} /></button></td></tr>)}</tbody></table></div></section>
+    <section className="panel span-4"><div className="section-heading"><h3>Activity Log</h3></div><div className="event-list">{data?.recentLogs.slice(0, 6).map(l => <div className="event-item" key={l.id}><small>{new Date(l.timestamp).toLocaleTimeString()}</small><strong>{l.eventType.replaceAll('_', ' ')}</strong><p>{l.message}</p></div>)}{!data?.recentLogs.length && <p className="empty-state">No mission events yet.</p>}</div></section>
+  </div>
+}
+
+function Metric({ label, value, icon: Icon }: { label: string; value: string; icon: typeof Activity }) {
+  return <section className="metric-card span-3"><div><span>{label}</span><strong>{value}</strong></div><Icon size={21} /></section>
 }

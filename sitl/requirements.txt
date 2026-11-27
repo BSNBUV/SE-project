@@ -1,0 +1,6 @@
+pymavlink==2.4.49
+empy==3.3.4
+pexpect==4.9.0
+future==1.0.0
+pyserial==3.5
+dronecan==1.0.27
